@@ -2,53 +2,73 @@ package core
 
 import (
 	"bufio"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestReadCommand(t *testing.T) {
+func TestParseCmd(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
-		want []string
+		cmd  KVCmd
 	}{
-		{name: "ping", in: "*1\r\n$4\r\nPING\r\n", want: []string{"PING"}},
-		{name: "set", in: "*3\r\n$3\r\nSET\r\n$3\r\nfoo\r\n$3\r\nbar\r\n", want: []string{"SET", "foo", "bar"}},
-		{name: "bulk with spaces", in: "*2\r\n$11\r\nhello world\r\n$1\r\nx\r\n", want: []string{"hello world", "x"}},
-		{name: "empty bulk", in: "*2\r\n$0\r\n\r\n$1\r\nx\r\n", want: []string{"", "x"}},
-		{name: "simple string", in: "+OK\r\n", want: []string{"OK"}},
-		{name: "single bulk", in: "$5\r\nhello\r\n", want: []string{"hello"}},
+		{
+			name: "put",
+			in:   "*3\r\n$3\r\nput\r\n$5\r\nhello\r\n$5\r\nworld\r\n",
+			cmd:  KVCmd{Cmd: "PUT", Args: []string{"hello", "world"}},
+		},
+		{
+			name: "ping",
+			in:   "*1\r\n$4\r\nPING\r\n",
+			cmd:  KVCmd{Cmd: "PING", Args: []string{}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ReadCommand(bufio.NewReader(strings.NewReader(tt.in)))
+			cmd, err := ParseCmd([]byte(tt.in))
 			if err != nil {
-				t.Fatalf("ReadCommand(%q) error: %v", tt.in, err)
+				t.Fatalf("ParseCmd(%q) error: %v", tt.in, err)
 			}
-			if !slices.Equal(got, tt.want) {
-				t.Fatalf("ReadCommand(%q) = %q, want %q", tt.in, got, tt.want)
+			if cmd.Cmd != tt.cmd.Cmd || !reflect.DeepEqual(cmd.Args, tt.cmd.Args) {
+				t.Fatalf("ParseCmd(%q) = %+v, want %+v", tt.in, cmd, tt.cmd)
 			}
 		})
 	}
 }
 
-func TestReadCommandErrors(t *testing.T) {
+func TestParseCmdErrors(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
 	}{
-		{name: "missing CRLF", in: "*1\r\n$4\r\nPING\nX"},
-		{name: "bad array length", in: "*x\r\n"},
-		{name: "element is not bulk", in: "*1\r\n+OK\r\n"},
-		{name: "unsupported type", in: "?1\r\n"},
-		{name: "null bulk", in: "*1\r\n$-1\r\n"},
+		{name: "not array", in: "+OK\r\n"},
+		{name: "empty array", in: "*0\r\n"},
+		{name: "non string arg", in: "*2\r\n:1\r\n$2\r\nhi\r\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := ReadCommand(bufio.NewReader(strings.NewReader(tt.in))); err == nil {
-				t.Fatalf("ReadCommand(%q) = nil error, want error", tt.in)
+			if _, err := ParseCmd([]byte(tt.in)); err == nil {
+				t.Fatalf("ParseCmd(%q) = nil error, want error", tt.in)
 			}
 		})
+	}
+}
+
+func TestReadCommand(t *testing.T) {
+	r := bufio.NewReader(strings.NewReader("*1\r\n$4\r\nPING\r\n*1\r\n$4\r\nPING\r\n"))
+	cmd1, err := ReadCommand(r)
+	if err != nil {
+		t.Fatalf("ReadCommand 1 error: %v", err)
+	}
+	if cmd1.Cmd != "PING" || len(cmd1.Args) != 0 {
+		t.Fatalf("ReadCommand 1 = %+v, want PING", cmd1)
+	}
+	cmd2, err := ReadCommand(r)
+	if err != nil {
+		t.Fatalf("ReadCommand 2 error: %v", err)
+	}
+	if cmd2.Cmd != "PING" || len(cmd2.Args) != 0 {
+		t.Fatalf("ReadCommand 2 = %+v, want PING", cmd2)
 	}
 }

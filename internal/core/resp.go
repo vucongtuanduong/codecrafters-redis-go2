@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,151 +11,195 @@ import (
 	"github.com/codecrafters-io/redis-starter-go/internal/constant"
 )
 
-type RespValue struct {
-	Typ   constant.RespType
-	Str   string
-	Num   int64
-	Bulk  []byte
-	Array []*RespValue
-}
+const maxBulkLength = 64 << 20
 
-// WriteSimpleString encodes a simple string with the RESP2 '+' prefix.
-func WriteSimpleString(s string) []byte {
-	return fmt.Appendf(nil, "%c%s%s", constant.RespSimpleString, s, constant.RespTerminator)
-}
-
-// WriteError encodes an error with the RESP2 '-' prefix.
-func WriteError(msg string) []byte {
-	return fmt.Appendf(nil, "%c%s%s", constant.RespError, msg, constant.RespTerminator)
-}
-
-// WriteInteger encodes an integer (signed sizes) with the RESP2 ':' prefix.
-func WriteInteger(v any) []byte {
-	switch v.(type) {
-	case int64, int32, int16, int8, int:
-		return fmt.Appendf(nil, "%c%d%s", constant.RespInteger, v, constant.RespTerminator)
+// Encode encodes value as a RESP value. isSimpleString only applies to strings.
+func Encode(value interface{}, isSimpleString bool) []byte {
+	switch v := value.(type) {
+	case string:
+		if isSimpleString {
+			return []byte("+" + v + constant.RespTerminator)
+		}
+		return []byte("$" + strconv.Itoa(len(v)) + constant.RespTerminator + v + constant.RespTerminator)
+	case int64:
+		return []byte(":" + strconv.FormatInt(v, 10) + constant.RespTerminator)
+	case int32:
+		return Encode(int64(v), false)
+	case int16:
+		return Encode(int64(v), false)
+	case int8:
+		return Encode(int64(v), false)
+	case int:
+		return Encode(int64(v), false)
+	case error:
+		return []byte("-" + v.Error() + constant.RespTerminator)
+	case []string:
+		return encodeStringArray(v)
+	case [][]string:
+		var buf bytes.Buffer
+		fmt.Fprintf(&buf, "*%d\r\n", len(v))
+		for _, sa := range v {
+			buf.Write(encodeStringArray(sa))
+		}
+		return buf.Bytes()
+	case []interface{}:
+		var buf bytes.Buffer
+		fmt.Fprintf(&buf, "*%d\r\n", len(v))
+		for _, item := range v {
+			buf.Write(Encode(item, false))
+		}
+		return buf.Bytes()
 	default:
-		return nil
+		return constant.RespNil
 	}
 }
 
-// ReadSimpleString reads a RESP2 simple string from data. The second return
-// value is the offset of the next unread byte.
-func ReadSimpleString(data []byte) (string, int, error) {
-	pos := 1
-	for data[pos] != constant.RespR {
-		pos++
-	}
-	return string(data[1:pos]), pos + 2, nil
+func encodeString(s string) []byte {
+	return []byte("$" + strconv.Itoa(len(s)) + constant.RespTerminator + s + constant.RespTerminator)
 }
 
-// ReadError reads a RESP2 error; it has the same framing as a simple string.
-func ReadError(data []byte) (string, int, error) {
-	return ReadSimpleString(data)
+func encodeStringArray(sa []string) []byte {
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "*%d\r\n", len(sa))
+	for _, s := range sa {
+		buf.Write(encodeString(s))
+	}
+	return buf.Bytes()
 }
 
-// ReadInteger reads a RESP2 integer, including an optional sign.
-func ReadInteger(data []byte) (int, int, error) {
-	startPos := 1
-	pos := startPos
-	for data[pos] != constant.RespR {
-		pos++
-	}
-	n, err := strconv.Atoi(string(data[startPos:pos]))
-	if err != nil {
-		return 0, 0, err
-	}
-	return n, pos + 2, nil
-}
-
-// ReadCommand reads a single RESP request from r and returns its arguments.
-// Requests are arrays of bulk strings; a single bulk string or simple string
-// is also accepted.
-func ReadCommand(r *bufio.Reader) ([]string, error) {
-	line, err := readCRLFLine(r)
+// Decode parses one RESP value from data. Trailing bytes are ignored.
+func Decode(data []byte) (interface{}, error) {
+	v, err := readValue(bufio.NewReader(bytes.NewReader(data)))
 	if err != nil {
 		return nil, err
 	}
-	if len(line) == 0 {
-		return nil, fmt.Errorf("empty RESP frame")
-	}
+	return v, nil
+}
 
-	switch line[0] {
-	case '*':
-		n, err := strconv.Atoi(line[1:])
-		if err != nil {
-			return nil, fmt.Errorf("invalid array length: %w", err)
-		}
-		if n < 0 {
-			return nil, fmt.Errorf("invalid array length %d", n)
-		}
-		args := make([]string, 0, n)
-		for i := 0; i < n; i++ {
-			arg, err := readBulkElement(r)
-			if err != nil {
-				return nil, fmt.Errorf("reading array element %d: %w", i, err)
-			}
-			args = append(args, arg)
-		}
-		return args, nil
+// ParseCmd parses a RESP request array into a MemKVCmd.
+func ParseCmd(data []byte) (*KVCmd, error) {
+	v, err := Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return parseCmdValue(v)
+}
+
+// ReadCommand reads one RESP request from r and returns it as a command.
+func ReadCommand(r *bufio.Reader) (*KVCmd, error) {
+	v, err := readValue(r)
+	if err != nil {
+		return nil, err
+	}
+	return parseCmdValue(v)
+}
+
+func readValue(r *bufio.Reader) (interface{}, error) {
+	b, err := r.ReadByte()
+	if err != nil {
+		return nil, err
+	}
+	switch b {
+	case '+':
+		return readLine(r)
+	case '-':
+		return readLine(r)
+	case ':':
+		return readInt64(r)
 	case '$':
-		s, err := readBulkPayload(r, line)
-		if err != nil {
-			return nil, err
-		}
-		return []string{s}, nil
-	case '+', '-':
-		return []string{line[1:]}, nil
+		return readBulk(r)
+	case '*':
+		return readArray(r)
 	default:
-		return nil, fmt.Errorf("unsupported RESP type %q", line[0])
+		return nil, fmt.Errorf("unsupported RESP type %q", b)
 	}
 }
 
-const maxBulkLength = 64 << 20
-
-// readCRLFLine reads one line including its type prefix, without the CRLF.
-func readCRLFLine(r *bufio.Reader) (string, error) {
+func readLine(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
 		return "", err
 	}
 	if !strings.HasSuffix(line, "\r\n") {
-		return "", fmt.Errorf("missing CRLF at end of line")
+		return "", fmt.Errorf("missing CRLF")
 	}
 	return strings.TrimSuffix(line, "\r\n"), nil
 }
 
-// readBulkElement reads one bulk string element, including its length line.
-func readBulkElement(r *bufio.Reader) (string, error) {
-	line, err := readCRLFLine(r)
+func readInt64(r *bufio.Reader) (int64, error) {
+	line, err := readLine(r)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
-	return readBulkPayload(r, line)
+	n, err := strconv.ParseInt(line, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid integer: %w", err)
+	}
+	return n, nil
 }
 
-// readBulkPayload reads the payload of a bulk string whose length line was
-// already read (that line must start with '$').
-func readBulkPayload(r *bufio.Reader, line string) (string, error) {
-	if len(line) == 0 || line[0] != '$' {
-		return "", fmt.Errorf("expected bulk string, got %q", line)
-	}
-	n, err := strconv.Atoi(line[1:])
+func readBulk(r *bufio.Reader) (interface{}, error) {
+	n, err := readInt64(r)
 	if err != nil {
-		return "", fmt.Errorf("invalid bulk length: %w", err)
+		return nil, err
 	}
-	if n < 0 {
-		return "", fmt.Errorf("null bulk string not allowed in command")
+	if n == -1 {
+		return nil, nil
+	}
+	if n < -1 {
+		return nil, fmt.Errorf("invalid bulk length %d", n)
 	}
 	if n > maxBulkLength {
-		return "", fmt.Errorf("bulk string too large: %d", n)
+		return nil, fmt.Errorf("bulk string too large: %d", n)
 	}
 	buf := make([]byte, n+2)
 	if _, err := io.ReadFull(r, buf); err != nil {
-		return "", err
+		return nil, err
 	}
 	if buf[n] != '\r' || buf[n+1] != '\n' {
 		return "", fmt.Errorf("missing CRLF after bulk string")
 	}
 	return string(buf[:n]), nil
+}
+
+func readArray(r *bufio.Reader) (interface{}, error) {
+	n, err := readInt64(r)
+	if err != nil {
+		return nil, err
+	}
+	if n == -1 {
+		return nil, nil
+	}
+	if n < -1 {
+		return nil, fmt.Errorf("invalid array length %d", n)
+	}
+	arr := make([]interface{}, 0, n)
+	for i := 0; i < int(n); i++ {
+		v, err := readValue(r)
+		if err != nil {
+			return nil, fmt.Errorf("reading array element %d: %w", i, err)
+		}
+		arr = append(arr, v)
+	}
+	return arr, nil
+}
+
+// ParseCmdValue converts a decoded RESP array into a MemKVCmd.
+func parseCmdValue(v interface{}) (*KVCmd, error) {
+	arr, ok := v.([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("command must be an array")
+	}
+	if len(arr) == 0 {
+		return nil, fmt.Errorf("empty command")
+	}
+	tokens := make([]string, len(arr))
+	for i, elem := range arr {
+		s, ok := elem.(string)
+		if !ok {
+			return nil, fmt.Errorf("command argument %d is not a string", i)
+		}
+		tokens[i] = s
+	}
+	return &KVCmd{Cmd: strings.ToUpper(tokens[0]), Args: tokens[1:]}, nil
 }
