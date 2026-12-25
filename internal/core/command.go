@@ -41,8 +41,8 @@ func cmdPING(args []string) []byte {
 	return Encode(args[0], false)
 }
 func cmdECHO(args []string) []byte {
-	if len(args) == 0 {
+	if len(args) != 1 {
 		return Encode(errors.New("ERR wrong number of arguments for 'ECHO' command"), false)
 	}
-	return Encode(args[1], true)
+	return Encode(args[0], false)
 }
