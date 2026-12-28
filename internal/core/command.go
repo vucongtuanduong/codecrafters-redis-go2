@@ -45,6 +45,8 @@ func (e *Evaluator) Eval(cmd *KVCmd) ([]byte, error) {
 		return e.cmdSET(cmd.Args), nil
 	case "GET":
 		return e.cmdGET(cmd.Args), nil
+	case "RPUSH":
+		return e.cmdRPUSH(cmd.Args), nil
 	default:
 		return nil, fmt.Errorf("command not found: %s", cmd.Cmd)
 	}

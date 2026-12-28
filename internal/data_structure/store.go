@@ -13,7 +13,8 @@ type ObjectType uint8
 const (
 	ObjectTypeNone ObjectType = iota
 	ObjectTypeString
-	// Future: ObjectTypeList, ObjectTypeSet, ObjectTypeHash, ObjectTypeZSet.
+	ObjectTypeList
+	// Future: ObjectTypeSet, ObjectTypeHash, ObjectTypeZSet.
 )
 
 // entry is one key's value plus its type and optional deadline. Expiry lives
@@ -22,6 +23,7 @@ const (
 type entry struct {
 	typ      ObjectType
 	str      string
+	list     List
 	expireAt time.Time
 }
 
