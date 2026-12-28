@@ -63,10 +63,19 @@ func (e *Evaluator) EvalAndResponse(cmd *KVCmd, c io.ReadWriter) error {
 }
 
 func (e *Evaluator) cmdSET(args []string) []byte {
-	if len(args) != 2 {
+	switch len(args) {
+	case 2:
+		e.store.SetString(args[0], args[1])
+	case 4:
+		if args[2] != "EX" && args[2] != "PX" {
+			return Encode(errors.New("ERR syntax error. Try HELP."), false)
+		}
+		if err := e.store.SetStringWithExpiry(args[0], args[1], args[2], args[3]); err != nil {
+			return Encode(err, false)
+		}
+	default:
 		return Encode(errors.New("ERR wrong number of arguments for 'SET' command"), false)
 	}
-	e.store.SetString(args[0], args[1])
 	return Encode("OK", true)
 }
 

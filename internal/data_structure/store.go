@@ -1,6 +1,10 @@
 package data_structure
 
-import "time"
+import (
+	"fmt"
+	"strconv"
+	"time"
+)
 
 // ObjectType identifies the value type stored in a Store. Future data
 // structures add constants and typed fields in entry.
@@ -40,9 +44,37 @@ func NewStore() *Store {
 	return &Store{entries: make(map[string]*entry)}
 }
 
-// SetString inserts or overwrites a string and clears any previous expiry.
+// SetString inserts or overwrites a string key without expiry, clearing any
+// previous expiry.
 func (s *Store) SetString(key, value string) {
 	s.entries[key] = &entry{typ: ObjectTypeString, str: value}
+}
+
+// SetStringWithExpiry inserts or overwrites a string key with an expiry.
+// expiryType is "EX" (seconds) or "PX" (milliseconds) and expiryTime is its
+// numeric value. It returns an error for an unsupported type or non-numeric
+// value before modifying the key.
+func (s *Store) SetStringWithExpiry(key, value, expiryType, expiryTime string) error {
+	var ttl time.Duration
+	switch expiryType {
+	case "EX":
+		n, err := strconv.ParseInt(expiryTime, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid EX value %q: %w", expiryTime, err)
+		}
+		ttl = time.Duration(n) * time.Second
+	case "PX":
+		n, err := strconv.ParseInt(expiryTime, 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid PX value %q: %w", expiryTime, err)
+		}
+		ttl = time.Duration(n) * time.Millisecond
+	default:
+		return fmt.Errorf("invalid expiry type %q", expiryType)
+	}
+	s.entries[key] = &entry{typ: ObjectTypeString, str: value}
+	s.ExpireString(key, ttl)
+	return nil
 }
 
 // GetString returns the value for a string key. Missing, non-string, or
