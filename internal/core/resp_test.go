@@ -59,6 +59,28 @@ func TestDecode(t *testing.T) {
 	}
 }
 
+func TestEncodeDecodeRoundTrip(t *testing.T) {
+	values := []interface{}{
+		"OK",
+		"",
+		"a\x00b",
+		int64(-42),
+		nil,
+		[]interface{}{"x", int64(7), nil},
+		[]interface{}{[]interface{}{"nested"}, []interface{}{"a", "b"}},
+	}
+	for _, v := range values {
+		encoded := Encode(v, false)
+		decoded, err := Decode(encoded)
+		if err != nil {
+			t.Fatalf("Decode(Encode(%#v)) error: %v", v, err)
+		}
+		if !reflect.DeepEqual(decoded, v) {
+			t.Fatalf("round trip %#v = %#v, want %#v", v, decoded, v)
+		}
+	}
+}
+
 func TestDecodeErrors(t *testing.T) {
 	tests := []struct {
 		name string

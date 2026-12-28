@@ -25,6 +25,7 @@ func TestCmdPING(t *testing.T) {
 }
 
 func TestEvalAndResponse(t *testing.T) {
+	eval := NewEvaluator()
 	tests := []struct {
 		name string
 		cmd  *KVCmd
@@ -37,7 +38,7 @@ func TestEvalAndResponse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			if err := EvalAndResponse(tt.cmd, &buf); err != nil {
+			if err := eval.EvalAndResponse(tt.cmd, &buf); err != nil {
 				t.Fatalf("EvalAndResponse error: %v", err)
 			}
 			if buf.String() != tt.want {
@@ -48,8 +49,9 @@ func TestEvalAndResponse(t *testing.T) {
 }
 
 func TestEvalAndResponseUnknown(t *testing.T) {
+	eval := NewEvaluator()
 	var buf bytes.Buffer
-	if err := EvalAndResponse(&KVCmd{Cmd: "FOO"}, &buf); err == nil {
+	if err := eval.EvalAndResponse(&KVCmd{Cmd: "FOO"}, &buf); err == nil {
 		t.Fatal("EvalAndResponse unknown = nil error, want error")
 	}
 	if buf.Len() != 0 {
@@ -80,6 +82,7 @@ func TestCmdECHO(t *testing.T) {
 }
 
 func TestEvalEchoIntegration(t *testing.T) {
+	eval := NewEvaluator()
 	tests := []struct {
 		name string
 		in   string
@@ -99,11 +102,62 @@ func TestEvalEchoIntegration(t *testing.T) {
 				t.Fatalf("ParseCmd(%q) error: %v", tt.in, err)
 			}
 			var buf bytes.Buffer
-			if err := EvalAndResponse(cmd, &buf); err != nil {
+			if err := eval.EvalAndResponse(cmd, &buf); err != nil {
 				t.Fatalf("EvalAndResponse error: %v", err)
 			}
 			if buf.String() != tt.want {
 				t.Fatalf("EvalAndResponse(%q) = %q, want %q", tt.in, buf.String(), tt.want)
+			}
+		})
+	}
+}
+
+func TestEvaluatorEval(t *testing.T) {
+	eval := NewEvaluator()
+	res, err := eval.Eval(&KVCmd{Cmd: "SET", Args: []string{"f", "bar"}})
+	if err != nil {
+		t.Fatalf("Eval SET error: %v", err)
+	}
+	if string(res) != "+OK\r\n" {
+		t.Fatalf("Eval SET = %q, want +OK", res)
+	}
+	res, err = eval.Eval(&KVCmd{Cmd: "GET", Args: []string{"f"}})
+	if err != nil {
+		t.Fatalf("Eval GET error: %v", err)
+	}
+	if string(res) != "$3\r\nbar\r\n" {
+		t.Fatalf("Eval GET = %q, want $3\\r\\nbar\\r\\n", res)
+	}
+	if _, err := eval.Eval(&KVCmd{Cmd: "FOO"}); err == nil {
+		t.Fatal("Eval FOO = nil error, want error")
+	}
+}
+
+func TestEvalSETGET(t *testing.T) {
+	eval := NewEvaluator()
+	tests := []struct {
+		name string
+		cmd  *KVCmd
+		want string
+	}{
+		{name: "set", cmd: &KVCmd{Cmd: "SET", Args: []string{"f", "bar"}}, want: "+OK\r\n"},
+		{name: "get", cmd: &KVCmd{Cmd: "GET", Args: []string{"f"}}, want: "$3\r\nbar\r\n"},
+		{name: "missing", cmd: &KVCmd{Cmd: "GET", Args: []string{"nope"}}, want: "$-1\r\n"},
+		{name: "set empty", cmd: &KVCmd{Cmd: "SET", Args: []string{"empty", ""}}, want: "+OK\r\n"},
+		{name: "get empty", cmd: &KVCmd{Cmd: "GET", Args: []string{"empty"}}, want: "$0\r\n\r\n"},
+		{name: "set overwrite", cmd: &KVCmd{Cmd: "SET", Args: []string{"f", "baz"}}, want: "+OK\r\n"},
+		{name: "get overwritten", cmd: &KVCmd{Cmd: "GET", Args: []string{"f"}}, want: "$3\r\nbaz\r\n"},
+		{name: "set arity", cmd: &KVCmd{Cmd: "SET", Args: []string{"only"}}, want: "-ERR wrong number of arguments for 'SET' command\r\n"},
+		{name: "get arity", cmd: &KVCmd{Cmd: "GET", Args: []string{"a", "b"}}, want: "-ERR wrong number of arguments for 'GET' command\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := eval.EvalAndResponse(tt.cmd, &buf); err != nil {
+				t.Fatalf("EvalAndResponse error: %v", err)
+			}
+			if buf.String() != tt.want {
+				t.Fatalf("EvalAndResponse(%q) = %q, want %q", tt.cmd, buf.String(), tt.want)
 			}
 		})
 	}

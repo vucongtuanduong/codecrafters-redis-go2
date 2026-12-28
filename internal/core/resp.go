@@ -11,7 +11,16 @@ import (
 	"github.com/codecrafters-io/redis-starter-go/internal/constant"
 )
 
-const maxBulkLength = 64 << 20
+const (
+	// maxBulkLength matches the per-connection inbound buffer cap so a length
+	// field cannot make the parser allocate far more than the connection can
+	// ever deliver.
+	maxBulkLength = 16 << 20
+	// maxArrayLength bounds the preallocation in readArray. RESP does not set
+	// an array limit, but this server's commands are small; rejecting an
+	// oversized array is cheaper than risking a large allocation from a header.
+	maxArrayLength = 4096
+)
 
 // Encode encodes value as a RESP value. isSimpleString only applies to strings.
 func Encode(value interface{}, isSimpleString bool) []byte {
@@ -69,7 +78,7 @@ func encodeStringArray(sa []string) []byte {
 
 // Decode parses one RESP value from data. Trailing bytes are ignored.
 func Decode(data []byte) (interface{}, error) {
-	v, err := readValue(bufio.NewReader(bytes.NewReader(data)))
+	v, err := readValue(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +103,12 @@ func ReadCommand(r *bufio.Reader) (*KVCmd, error) {
 	return parseCmdValue(v)
 }
 
-func readValue(r *bufio.Reader) (interface{}, error) {
+type byteReader interface {
+	io.Reader
+	io.ByteReader
+}
+
+func readValue(r byteReader) (interface{}, error) {
 	b, err := r.ReadByte()
 	if err != nil {
 		return nil, err
@@ -115,18 +129,26 @@ func readValue(r *bufio.Reader) (interface{}, error) {
 	}
 }
 
-func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err != nil {
-		return "", err
+func readLine(r byteReader) (string, error) {
+	var b strings.Builder
+	for {
+		c, err := r.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		if c == '\n' {
+			break
+		}
+		b.WriteByte(c)
 	}
-	if !strings.HasSuffix(line, "\r\n") {
+	line := b.String()
+	if !strings.HasSuffix(line, "\r") {
 		return "", fmt.Errorf("missing CRLF")
 	}
-	return strings.TrimSuffix(line, "\r\n"), nil
+	return strings.TrimSuffix(line, "\r"), nil
 }
 
-func readInt64(r *bufio.Reader) (int64, error) {
+func readInt64(r byteReader) (int64, error) {
 	line, err := readLine(r)
 	if err != nil {
 		return 0, err
@@ -138,7 +160,7 @@ func readInt64(r *bufio.Reader) (int64, error) {
 	return n, nil
 }
 
-func readBulk(r *bufio.Reader) (interface{}, error) {
+func readBulk(r byteReader) (interface{}, error) {
 	n, err := readInt64(r)
 	if err != nil {
 		return nil, err
@@ -162,7 +184,7 @@ func readBulk(r *bufio.Reader) (interface{}, error) {
 	return string(buf[:n]), nil
 }
 
-func readArray(r *bufio.Reader) (interface{}, error) {
+func readArray(r byteReader) (interface{}, error) {
 	n, err := readInt64(r)
 	if err != nil {
 		return nil, err
@@ -172,6 +194,9 @@ func readArray(r *bufio.Reader) (interface{}, error) {
 	}
 	if n < -1 {
 		return nil, fmt.Errorf("invalid array length %d", n)
+	}
+	if n > maxArrayLength {
+		return nil, fmt.Errorf("array too long: %d", n)
 	}
 	arr := make([]interface{}, 0, n)
 	for i := 0; i < int(n); i++ {

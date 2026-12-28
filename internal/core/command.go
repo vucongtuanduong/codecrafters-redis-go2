@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/codecrafters-io/redis-starter-go/internal/data_structure"
 )
 
 // KVCmd is a parsed command. Cmd is the uppercase command name and Args
@@ -13,22 +15,70 @@ type KVCmd struct {
 	Args []string
 }
 
-// EvalAndResponse evaluates cmd and writes the encoded reply to c.
-func EvalAndResponse(cmd *KVCmd, c io.ReadWriter) error {
+// Evaluator executes commands against a Store owned by the event loop. The
+// store is not concurrency-safe: every Eval call must run on the single
+// event-loop goroutine. Do not add a timer or cleanup goroutine that mutates
+// the store without re-syncing this invariant (mutex or moving expiry handling
+// into that goroutine).
+type Evaluator struct {
+	store *data_structure.Store
+}
+
+// NewEvaluator returns an evaluator with an empty store.
+func NewEvaluator() *Evaluator {
+	return &Evaluator{store: data_structure.NewStore()}
+}
+
+// Eval evaluates cmd and returns the encoded reply. It performs no I/O; the
+// caller writes the reply. Unknown commands return an error, while command
+// errors such as arity failures are returned as encoded replies.
+func (e *Evaluator) Eval(cmd *KVCmd) ([]byte, error) {
 	if cmd == nil {
-		return fmt.Errorf("nil command")
+		return nil, fmt.Errorf("nil command")
 	}
-	var res []byte
 	switch cmd.Cmd {
 	case "PING":
-		res = cmdPING(cmd.Args)
+		return cmdPING(cmd.Args), nil
 	case "ECHO":
-		res = cmdECHO(cmd.Args)
+		return cmdECHO(cmd.Args), nil
+	case "SET":
+		return e.cmdSET(cmd.Args), nil
+	case "GET":
+		return e.cmdGET(cmd.Args), nil
 	default:
-		return fmt.Errorf("command not found: %s", cmd.Cmd)
+		return nil, fmt.Errorf("command not found: %s", cmd.Cmd)
 	}
-	_, err := c.Write(res)
+}
+
+// EvalAndResponse writes Eval's reply to c. It is a compatibility adapter for
+// callers that prefer a write-oriented API; production uses Eval and writes to
+// its output buffer at the transport boundary.
+func (e *Evaluator) EvalAndResponse(cmd *KVCmd, c io.ReadWriter) error {
+	res, err := e.Eval(cmd)
+	if err != nil {
+		return err
+	}
+	_, err = c.Write(res)
 	return err
+}
+
+func (e *Evaluator) cmdSET(args []string) []byte {
+	if len(args) != 2 {
+		return Encode(errors.New("ERR wrong number of arguments for 'SET' command"), false)
+	}
+	e.store.SetString(args[0], args[1])
+	return Encode("OK", true)
+}
+
+func (e *Evaluator) cmdGET(args []string) []byte {
+	if len(args) != 1 {
+		return Encode(errors.New("ERR wrong number of arguments for 'GET' command"), false)
+	}
+	value, ok := e.store.GetString(args[0])
+	if !ok {
+		return Encode(nil, false)
+	}
+	return Encode(value, false)
 }
 
 func cmdPING(args []string) []byte {
@@ -40,6 +90,7 @@ func cmdPING(args []string) []byte {
 	}
 	return Encode(args[0], false)
 }
+
 func cmdECHO(args []string) []byte {
 	if len(args) != 1 {
 		return Encode(errors.New("ERR wrong number of arguments for 'ECHO' command"), false)
