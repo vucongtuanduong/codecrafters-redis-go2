@@ -1,5 +1,10 @@
 package data_structure
 
+import (
+	"errors"
+	"strconv"
+)
+
 // List is an ordered list of strings backed by a slice.
 type List []string
 
@@ -30,4 +35,58 @@ func (s *Store) RPush(key string, values ...string) (int, bool) {
 	}
 	e.list.Push(values...)
 	return e.list.Len(), true
+}
+
+var (
+	errWrongType = errors.New("ERR WRONGTYPE Operation against a key holding the wrong kind of value")
+	errIndex     = errors.New("ERR value is not an integer or out of range")
+)
+
+func (s *Store) LRANGE(key, startIndexString, endIndexString string) ([]string, error) {
+	e := s.entries[key]
+	if e != nil && e.expired() {
+		delete(s.entries, key)
+		e = nil
+	}
+	if e == nil {
+		return []string{}, nil
+	}
+	if e.typ != ObjectTypeList {
+		return nil, errWrongType
+	}
+
+	start, err := strconv.Atoi(startIndexString)
+	if err != nil {
+		return nil, errIndex
+	}
+	end, err := strconv.Atoi(endIndexString)
+	if err != nil {
+		return nil, errIndex
+	}
+
+	n := e.list.Len()
+	if start < 0 || end < 0 { // optional, Redis-style negative index
+		if start < 0 {
+			start += n
+			if start < 0 {
+				start = 0
+			}
+		}
+		if end < 0 {
+			end += n
+		}
+		if end < 0 {
+			end = -1
+		}
+	}
+	if start >= n {
+		return []string{}, nil
+	}
+	if end >= n {
+		end = n - 1
+	}
+	if start > end {
+		return []string{}, nil
+	}
+	return e.list[start : end+1], nil
 }
